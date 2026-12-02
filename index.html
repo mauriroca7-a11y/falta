@@ -116,12 +116,18 @@ details.arch summary{color:var(--mut);font-weight:700;padding:10px 4px;cursor:po
 #galUp{width:100%;background:var(--acc);color:#fff;border-radius:14px;padding:14px;font-weight:800;margin-bottom:12px}
 .galg{flex:1;overflow:auto;display:grid;grid-template-columns:repeat(3,1fr);gap:6px;align-content:start}
 .galg div{position:relative;aspect-ratio:1;border-radius:12px;overflow:hidden;background:var(--card)}
-.galg img{width:100%;height:100%;object-fit:cover;display:block}
+.galg img,.galg video{width:100%;height:100%;object-fit:cover;display:block}
+.galg .play{position:absolute;left:6px;bottom:6px;background:#000a;color:#fff;border-radius:8px;padding:2px 7px;font-size:12px;font-weight:700;pointer-events:none}
 .galg button{position:absolute;top:4px;right:4px;background:#000a;color:#fff;border-radius:8px;padding:4px 7px;font-size:13px}
 .galempty{grid-column:1/-1;text-align:center;color:var(--mut);padding:40px 10px}
-.galv{position:fixed;inset:0;background:#000;z-index:60;display:none;align-items:center;justify-content:center}
+.galv{position:fixed;inset:0;background:#000;z-index:60;display:none;flex-direction:column;align-items:center;justify-content:center;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
 .galv.show{display:flex}
-.galv img{max-width:100%;max-height:100%}
+.galv .media{flex:1;display:flex;align-items:center;justify-content:center;width:100%;min-height:0}
+.galv img,.galv video{max-width:100%;max-height:100%}
+.galvb{display:flex;gap:10px;padding:12px;width:100%}
+.galvb button{flex:1;border-radius:14px;padding:14px;font-weight:800}
+#galDl{background:var(--acc);color:#fff}
+#galVx{background:var(--card2);color:var(--txt)}
 </style>
 </head>
 <body>
@@ -205,12 +211,13 @@ details.arch summary{color:var(--mut);font-weight:700;padding:10px 4px;cursor:po
 </div>
 
 <div class="gal" id="gal">
-  <div class="galh"><h2>🖼 Mis imágenes</h2><button class="iconbtn" id="galClose">✕</button></div>
-  <button id="galUp">＋ Subir imágenes</button>
-  <input type="file" id="galFile" accept="image/*" multiple hidden>
+  <div class="galh"><h2>🖼 Fotos y videos</h2><button class="iconbtn" id="galClose">✕</button></div>
+  <button id="galUp">＋ Subir fotos o videos</button>
+  <div class="hint" style="margin:-4px 2px 10px">Videos de hasta 1 minuto.</div>
+  <input type="file" id="galFile" accept="image/*,video/*" multiple hidden>
   <div class="galg" id="galGrid"></div>
 </div>
-<div class="galv" id="galView"><img id="galBig" alt=""></div>
+<div class="galv" id="galView"><div class="media" id="galMedia"></div><div class="galvb"><button id="galDl">⬇ Descargar</button><button id="galVx">Cerrar</button></div></div>
 
 <script>
 (() => {
@@ -228,7 +235,9 @@ details.arch summary{color:var(--mut);font-weight:700;padding:10px 4px;cursor:po
 
   /* ---------- Instalar como app + service worker ---------- */
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('sw.js').then(async () => { swReg = await navigator.serviceWorker.ready; }).catch(()=>{});
+    navigator.serviceWorker.register('sw.js?v=3', { updateViaCache: 'none' }).then(async r => { try { r.update(); } catch(e){} swReg = await navigator.serviceWorker.ready; }).catch(()=>{});
+    let swReloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (swReloaded) return; swReloaded = true; location.reload(); });
   }
 
   /* ---------- Utilidades ---------- */
@@ -774,32 +783,55 @@ details.arch summary{color:var(--mut);font-weight:700;padding:10px 4px;cursor:po
   const gAll = () => gdb.then(d => new Promise(res => { const q = d.transaction('g').objectStore('g').getAll(); q.onsuccess = () => res(q.result || []); q.onerror = () => res([]); })).catch(() => []);
   const gPut = v => gdb.then(d => new Promise((res, rej) => { const t = d.transaction('g','readwrite'); t.objectStore('g').put(v); t.oncomplete = res; t.onerror = rej; }));
   const gDel = id => gdb.then(d => new Promise(res => { const t = d.transaction('g','readwrite'); t.objectStore('g').delete(id); t.oncomplete = res; t.onerror = res; }));
-  let gUrls = [];
+  let gUrls = [], gMap = {}, gCur = null;
+  const vidDur = f => new Promise(res => { const v = document.createElement('video'); v.preload = 'metadata'; const u = URL.createObjectURL(f); v.onloadedmetadata = () => { URL.revokeObjectURL(u); res(v.duration); }; v.onerror = () => { URL.revokeObjectURL(u); res(NaN); }; v.src = u; });
   async function renderGal() {
-    gUrls.forEach(u => URL.revokeObjectURL(u)); gUrls = [];
+    gUrls.forEach(u => URL.revokeObjectURL(u)); gUrls = []; gMap = {};
     const all = (await gAll()).sort((a,b) => b.t - a.t);
-    $('#galGrid').innerHTML = all.length ? all.map(g => { const u = URL.createObjectURL(g.b); gUrls.push(u); return `<div data-g="${g.id}"><img src="${u}" alt=""><button data-gx="${g.id}">🗑</button></div>`; }).join('') : '<div class="galempty">Aún no hay imágenes.<br>Toca <b>Subir imágenes</b>.</div>';
+    $('#galGrid').innerHTML = all.length ? all.map(g => { const u = URL.createObjectURL(g.b); gUrls.push(u); gMap[g.id] = { u, g }; const vid = (g.b.type||'').startsWith('video'); return `<div data-g="${g.id}">${vid ? `<video src="${u}#t=0.1" muted playsinline preload="metadata"></video><span class="play">▶ ${g.dur ? Math.round(g.dur)+'s' : ''}</span>` : `<img src="${u}" alt="">`}<button data-gx="${g.id}">🗑</button></div>`; }).join('') : '<div class="galempty">Aún no hay fotos ni videos.<br>Toca <b>Subir fotos o videos</b>.</div>';
   }
   function openGal() { $('#gal').classList.add('show'); renderGal(); }
   $('#galClose').onclick = () => $('#gal').classList.remove('show');
   $('#galUp').onclick = () => $('#galFile').click();
   $('#galFile').onchange = async e => {
     const fs = [...e.target.files]; e.target.value = '';
-    for (const f of fs) { try { await gPut({ id: 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2,6), t: Date.now(), b: f }); } catch (err) { alert('No se pudo guardar ' + f.name); } }
+    const btn = $('#galUp'); btn.textContent = 'Guardando…'; btn.disabled = true;
+    for (const f of fs) {
+      let dur = 0;
+      if ((f.type||'').startsWith('video')) {
+        dur = await vidDur(f);
+        if (dur > 65) { alert('"' + f.name + '" dura ' + Math.round(dur) + ' s. Solo se permiten videos de hasta 1 minuto.'); continue; }
+      }
+      try { await gPut({ id: 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2,6), t: Date.now(), b: f, name: f.name, dur: dur || 0 }); }
+      catch (err) { alert('No se pudo guardar ' + f.name + '. Puede que no haya espacio.'); }
+    }
+    btn.textContent = '＋ Subir fotos o videos'; btn.disabled = false;
     renderGal();
   };
   $('#galGrid').onclick = async e => {
     const x = e.target.closest('[data-gx]');
     if (x) { if (confirm('¿Borrar esta imagen?')) { await gDel(x.dataset.gx); renderGal(); } return; }
     const c = e.target.closest('[data-g]');
-    if (c) { $('#galBig').src = c.querySelector('img').src; $('#galView').classList.add('show'); }
+    if (c && gMap[c.dataset.g]) {
+      gCur = gMap[c.dataset.g]; const vid = (gCur.g.b.type||'').startsWith('video');
+      $('#galMedia').innerHTML = vid ? `<video src="${gCur.u}" controls autoplay playsinline></video>` : `<img src="${gCur.u}" alt="">`;
+      $('#galView').classList.add('show');
+    }
   };
-  $('#galView').onclick = () => $('#galView').classList.remove('show');
+  function closeView() { $('#galMedia').innerHTML = ''; $('#galView').classList.remove('show'); gCur = null; }
+  $('#galVx').onclick = closeView;
+  $('#galMedia').onclick = e => { if (e.target.tagName === 'IMG' || e.target.id === 'galMedia') closeView(); };
+  $('#galDl').onclick = () => {
+    if (!gCur) return;
+    const b = gCur.g.b, ext = ((b.type||'').split('/')[1] || 'bin').replace('jpeg','jpg').replace('quicktime','mov');
+    const name = gCur.g.name || ('falta-' + gCur.g.id + '.' + ext);
+    const a = document.createElement('a'); a.href = gCur.u; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  };
   let taps = 0, tapT = null;
   document.addEventListener('click', e => {
     if (e.target.closest('button,input,a,label,.card,.mini,.sheet,.gal,.galv,.install,.alarmbar,.keep,.banner,details,h1')) { taps = 0; return; }
     taps++; clearTimeout(tapT); tapT = setTimeout(() => taps = 0, 700);
-    if (taps >= 3) { taps = 0; openGal(); }
+    if (taps >= 10) { taps = 0; openGal(); }
   });
 
   items.forEach(i => { if (i.t <= Date.now()) { i.done = true; fired.add(i.id); } });
